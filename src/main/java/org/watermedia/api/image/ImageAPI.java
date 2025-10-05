@@ -10,6 +10,7 @@ import org.watermedia.loaders.ILoader;
 import org.apache.logging.log4j.Marker;
 import org.apache.logging.log4j.MarkerManager;
 
+import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.net.URI;
@@ -254,8 +255,10 @@ public class ImageAPI extends WaterMediaAPI {
         IMG_CACHE_VLC_FAIL = createCache(IMG_VLC_FAIL);
         IMG_CACHE_VLC_FAIL_LAND = createCache(IMG_VLC_FAIL_LAND);
 
-        BufferedImage image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
-        image.setRGB(0, 0, MathAPI.argb(255, 0, 0, 0));
+        BufferedImage image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+                image.setRGB(x, y, MathAPI.argb(255, 0, 0, 0));
         IMG_BLACK = renderer(image);
 
     }

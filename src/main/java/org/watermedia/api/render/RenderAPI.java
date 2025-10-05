@@ -1,5 +1,8 @@
 package org.watermedia.api.render;
 
+import com.sun.jna.Memory;
+import com.sun.jna.Native;
+import com.sun.jna.Pointer;
 import org.lwjgl.system.MemoryUtil;
 import org.watermedia.api.WaterMediaAPI;
 import org.watermedia.loaders.ILoader;
@@ -10,6 +13,8 @@ import org.watermedia.videolan4j.VideoLan4J;
 
 import java.awt.*;
 import java.awt.image.BufferedImage;
+import java.awt.image.ColorModel;
+import java.awt.image.DataBufferByte;
 import java.awt.image.DataBufferInt;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
@@ -85,16 +90,22 @@ public class RenderAPI extends WaterMediaAPI {
      * @param originalImage original image in any other format
      * @return converted image to ARGB format
      */
-    public static BufferedImage formatToArgb(BufferedImage originalImage) {
+    public static BufferedImage convertFormat(BufferedImage originalImage, int dstWidth, int dstHeight, int dstType) {
         // If image type is already good then no conversion needed, so we use the original image.
-        if(originalImage.getType() == BufferedImage.TYPE_INT_ARGB) return originalImage;
+        if(originalImage.getType() == dstType &&
+                originalImage.getWidth() == dstWidth &&
+                originalImage.getHeight() == dstHeight) return originalImage;
 
         // Convert the image to the expected format.
-        BufferedImage newImage = new BufferedImage(originalImage.getWidth(), originalImage.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        BufferedImage newImage = new BufferedImage(dstWidth, dstHeight, dstType);
         Graphics g = newImage.getGraphics();
         g.drawImage(originalImage, 0, 0, null);
         g.dispose();
         return newImage;
+    }
+
+    public static BufferedImage formatToArgb(BufferedImage originalImage) {
+        return convertFormat(originalImage, originalImage.getWidth(), originalImage.getHeight(), BufferedImage.TYPE_INT_ARGB);
     }
 
     public static ByteBuffer[] getImageBuffer(BufferedImage[] images) {
@@ -112,13 +123,87 @@ public class RenderAPI extends WaterMediaAPI {
      */
     public static ByteBuffer getImageBuffer(BufferedImage image) {
         image = formatToArgb(image);
-        int[] pixels = ((DataBufferInt) formatToArgb(image).getRaster().getDataBuffer()).getData();
+        int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
 
         ByteBuffer buffer = createByteBuffer(image.getWidth() * image.getHeight() * 4);
         buffer.asIntBuffer().put(pixels);
 
         ((Buffer) buffer).flip();
         return buffer;
+    }
+
+    /**
+     * Converts the format and stores the pixels into a compressed ByteBuffer ready to be used by OpenGL
+     * @param image Image to convert
+     * @return ByteBuffer of the image
+     */
+    public static ByteBuffer getCompressedBuffer(BufferedImage image) {
+        // Calculate the block size while rounding up and make sure to
+        int blocksX = (image.getWidth() + 3) / 4;
+        int blocksY = (image.getHeight() + 3) / 4;
+        int format = getCompressedFormat(image);
+
+        ISPCTextureCompressor.RgbaSurface surface = new ISPCTextureCompressor.RgbaSurface();
+        surface.width = blocksX * 4;
+        surface.height = blocksY * 4;
+        if (format == EXTTextureCompressionRGTC.GL_COMPRESSED_RED_RGTC1_EXT ||
+                format == EXTTextureCompressionLATC.GL_COMPRESSED_LUMINANCE_LATC1_EXT) {
+            image = convertFormat(image, surface.width, surface.height, BufferedImage.TYPE_BYTE_GRAY);
+            byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
+            surface.ptr = new Memory(pixels.length);
+            surface.ptr.write(0, pixels, 0, pixels.length);
+            surface.stride = surface.width;
+        } else {
+            image = convertFormat(image, surface.width, surface.height, BufferedImage.TYPE_INT_ARGB);
+            int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+            surface.ptr = new Memory(pixels.length * 4);
+            surface.ptr.write(0, pixels, 0, pixels.length);
+            surface.stride = surface.width * 4;
+        }
+        surface.write();
+
+        int blocksize = getCompressedBlockSize(format);
+        ByteBuffer buffer = createByteBuffer(blocksX * blocksY * blocksize);
+        switch (format)
+        {
+            case EXTTextureCompressionS3TC.GL_COMPRESSED_RGB_S3TC_DXT1_EXT:
+            case EXTTextureCompressionS3TC.GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+                ISPCTextureCompressor.INSTANCE.CompressBlocksBC1(surface, Native.getDirectBufferPointer(buffer));
+                break;
+            case EXTTextureCompressionS3TC.GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
+                ISPCTextureCompressor.INSTANCE.CompressBlocksBC3(surface, Native.getDirectBufferPointer(buffer));
+                break;
+            case EXTTextureCompressionRGTC.GL_COMPRESSED_RED_RGTC1_EXT:
+            case EXTTextureCompressionLATC.GL_COMPRESSED_LUMINANCE_LATC1_EXT:
+                ISPCTextureCompressor.INSTANCE.CompressBlocksBC4(surface, Native.getDirectBufferPointer(buffer));
+                break;
+            case EXTTextureCompressionRGTC.GL_COMPRESSED_RED_GREEN_RGTC2_EXT:
+            case EXTTextureCompressionLATC.GL_COMPRESSED_LUMINANCE_ALPHA_LATC2_EXT:
+                ISPCTextureCompressor.INSTANCE.CompressBlocksBC5(surface, Native.getDirectBufferPointer(buffer));
+                break;
+        }
+        return buffer;
+    }
+
+    public static int getCompressedFormat(BufferedImage image) {
+        if (image.getType() == BufferedImage.TYPE_BYTE_GRAY)
+            return EXTTextureCompressionLATC.GL_COMPRESSED_LUMINANCE_LATC1_EXT;
+        GL42.GL_COMPRESSED_RGBA_BPTC_UNORM
+        return image.getColorModel().hasAlpha()
+                ? EXTTextureCompressionS3TC.GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+                : EXTTextureCompressionS3TC.GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
+    }
+
+    public static int getCompressedBlockSize(int format) {
+        switch (format)
+        {
+            case EXTTextureCompressionS3TC.GL_COMPRESSED_RGB_S3TC_DXT1_EXT:
+            case EXTTextureCompressionS3TC.GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+            case EXTTextureCompressionRGTC.GL_COMPRESSED_RED_RGTC1_EXT:
+            case EXTTextureCompressionLATC.GL_COMPRESSED_LUMINANCE_LATC1_EXT:
+                return 8;
+        }
+        return 16;
     }
 
     public static int createTexture() {
@@ -157,9 +242,17 @@ public class RenderAPI extends WaterMediaAPI {
         GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, GL11.GL_ZERO);
 
         if (first)
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, width, height, 0, format, GL12.GL_UNSIGNED_INT_8_8_8_8_REV, buffer);
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, format, width, height, 0, GL11.GL_RGBA, GL12.GL_UNSIGNED_BYTE, buffer);
         else
-            GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, width, height, format, GL12.GL_UNSIGNED_INT_8_8_8_8_REV, buffer);
+            GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, width, height, GL11.GL_RGBA, GL12.GL_UNSIGNED_BYTE, buffer);
+    }
+
+    public static void uploadCompressedBuffer(ByteBuffer buffer, int texture, int format, int width, int height, boolean first) {
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+        if (first)
+            GL13.glCompressedTexImage2D(GL11.GL_TEXTURE_2D, 0, format, width, height, 0, buffer);
+        else
+            GL13.glCompressedTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, width, height, format, buffer);
     }
 
 

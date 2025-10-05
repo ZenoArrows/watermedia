@@ -1,5 +1,6 @@
 package org.watermedia.api.image;
 
+import org.lwjgl.opengl.EXTTextureCompressionRGTC;
 import org.lwjgl.opengl.GL12;
 import org.watermedia.api.image.decoders.GifDecoder;
 import org.watermedia.api.math.MathAPI;
@@ -10,6 +11,8 @@ import java.awt.image.BufferedImage;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
+import org.lwjgl.opengl.EXTTextureCompressionS3TC;
+
 public class ImageRenderer {
     public final int width;
     public final int height;
@@ -17,6 +20,7 @@ public class ImageRenderer {
     public final long[] delay;
     public final long duration;
     private ByteBuffer[] images;
+    private int[] formats;
 
     public boolean flushed;
     public int remaining;
@@ -28,13 +32,14 @@ public class ImageRenderer {
      */
     ImageRenderer(BufferedImage image) {
         if (image == null) throw new NullPointerException();
-        this.images = new ByteBuffer[] { RenderAPI.getImageBuffer(image) };
+        this.images = new ByteBuffer[] { RenderAPI.getCompressedBuffer(image) };
         this.width = image.getWidth();
         this.height = image.getHeight();
         this.textures = new int[] { -1 };
         this.delay = new long[1];
         this.duration = 1;
         this.remaining = this.images.length;
+        this.formats = new int[] { RenderAPI.getCompressedFormat(image) };
     }
 
     /**
@@ -46,10 +51,12 @@ public class ImageRenderer {
         if (images == null) throw new NullPointerException();
         this.images = new ByteBuffer[images.length];
         this.textures = new int[images.length];
+        this.formats = new int[images.length];
         this.delay = delay;
         for (int i = 0; i < images.length; i++) {
-            this.images[i] = RenderAPI.getImageBuffer(images[i]);
+            this.images[i] = RenderAPI.getCompressedBuffer(images[i]);
             this.textures[i] = -1;
+            this.formats[i] = RenderAPI.getCompressedFormat(images[i]);
         }
         this.duration = DataTool.sumArr(delay);
         this.width = images[0].getWidth();
@@ -68,10 +75,12 @@ public class ImageRenderer {
         this.width = decoder.getWidth();
         this.height = decoder.getHeight();
         this.textures = new int[decoder.getFrameCount()];
+        this.formats = new int[decoder.getFrameCount()];
         this.delay = decoder.getDelayFrames();
         this.duration = decoder.getDuration();
         this.remaining = this.images.length;
         Arrays.fill(textures, -1);
+        Arrays.fill(formats, GL12.GL_BGRA);
     }
 
     /**
@@ -101,7 +110,10 @@ public class ImageRenderer {
     public int texture(int index) {
         if (this.textures[index] == -1) {
             this.textures[index] = RenderAPI.createTexture();
-            RenderAPI.uploadBuffer(this.images[index], this.textures[index], GL12.GL_BGRA, width, height, true);
+            if (this.formats[index] == GL12.GL_BGRA)
+                RenderAPI.uploadBuffer(this.images[index], this.textures[index], this.formats[index], width, height, true);
+            else
+                RenderAPI.uploadCompressedBuffer(this.images[index], this.textures[index], this.formats[index], width, height, true);
             this.remaining -= 1;
             if (this.remaining == 0) {
                 this.flush();
